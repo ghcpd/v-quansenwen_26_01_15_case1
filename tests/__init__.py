@@ -1,1 +1,1 @@
-"""Test suite for mini_vcs."""
+"""Test package."""
