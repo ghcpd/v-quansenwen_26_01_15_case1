@@ -113,12 +113,10 @@ class HistoryRewriter:
         # Build instruction lookup for quick access
         instruction_map = {instr.commit_id: instr for instr in self._instructions}
         
-        # Get the linear traversal order from the original graph
-        linear_order = self._get_linear_commit_order()
+        # Get topological traversal order (all commits reachable from HEAD)
+        topo_order = self._get_topological_commit_order()
         
-        previous_new_commit: Optional[Commit] = None
-        
-        for commit_id in linear_order:
+        for commit_id in topo_order:
             original_commit = self._original_graph.get_commit(commit_id)
             if not original_commit:
                 continue
@@ -154,11 +152,10 @@ class HistoryRewriter:
                 # Finalize any pending squash first
                 if self._pending_squash is not None:
                     self._new_graph.add_commit(self._pending_squash)
-                    previous_new_commit = self._pending_squash
                     self._pending_squash = None
                 
-                # Create reworded commit
-                new_parents = self._map_parents(original_commit, previous_new_commit)
+                # Create reworded commit with all parents mapped
+                new_parents = self._map_all_parents(original_commit)
                 new_commit = Commit(
                     id=f"new-{original_commit.id}",
                     message=instruction.new_message or original_commit.message,
@@ -167,18 +164,16 @@ class HistoryRewriter:
                 )
                 self._new_graph.add_commit(new_commit)
                 self._commit_mapping[original_commit.id] = new_commit.id
-                previous_new_commit = new_commit
                 self._processed_commits.append(commit_id)
             
             elif instruction.action == RewriteAction.PICK:
                 # Finalize any pending squash first
                 if self._pending_squash is not None:
                     self._new_graph.add_commit(self._pending_squash)
-                    previous_new_commit = self._pending_squash
                     self._pending_squash = None
                 
-                # Create the new commit with updated parents
-                new_parents = self._map_parents(original_commit, previous_new_commit)
+                # Create the new commit with updated parents (all parents mapped)
+                new_parents = self._map_all_parents(original_commit)
                 new_commit = Commit(
                     id=f"new-{original_commit.id}",
                     message=original_commit.message,
@@ -187,12 +182,11 @@ class HistoryRewriter:
                 )
                 
                 # Check if next commit will be squashed
-                next_instruction = self._peek_next_instruction(commit_id, instruction_map, linear_order)
+                next_instruction = self._peek_next_instruction(commit_id, instruction_map, topo_order)
                 if next_instruction and next_instruction.action == RewriteAction.SQUASH:
                     self._pending_squash = new_commit
                 else:
                     self._new_graph.add_commit(new_commit)
-                    previous_new_commit = new_commit
                 
                 self._commit_mapping[original_commit.id] = new_commit.id
                 self._processed_commits.append(commit_id)
@@ -200,11 +194,11 @@ class HistoryRewriter:
         # Finalize any remaining pending squash
         if self._pending_squash is not None:
             self._new_graph.add_commit(self._pending_squash)
-            previous_new_commit = self._pending_squash
         
-        # Set the new HEAD
-        if previous_new_commit:
-            self._new_graph.head = previous_new_commit.id
+        # Set the new HEAD to the rewritten version of the original HEAD
+        original_head = self._original_graph.head
+        if original_head and original_head in self._commit_mapping:
+            self._new_graph.head = self._commit_mapping[original_head]
         
         self._state = RewriteState.COMPLETED
         
@@ -215,37 +209,70 @@ class HistoryRewriter:
             commits_processed=len(self._processed_commits)
         )
     
-    def _get_linear_commit_order(self) -> List[str]:
+    def _get_topological_commit_order(self) -> List[str]:
         """
-        Returns commits in order for rewriting.
-        Traverses from root to HEAD following the linear parent chain.
+        Returns ALL commits reachable from HEAD in topological order (parents before children).
+        This ensures all branches and merge commits are processed correctly.
         """
-        # Start from HEAD and follow first parent to build the chain
         head = self._original_graph.head
         if not head:
             return []
         
-        chain = []
-        current = head
-        
-        while current:
-            chain.append(current)
+        # First, collect all commits reachable from HEAD using BFS/DFS
+        reachable = set()
+        stack = [head]
+        while stack:
+            current = stack.pop()
+            if current in reachable:
+                continue
+            reachable.add(current)
             commit = self._original_graph.get_commit(current)
-            if commit and commit.parents:
-                # Follow only the first parent
-                current = commit.parents[0]
-            else:
-                current = None
+            if commit:
+                for parent_id in commit.parents:
+                    if parent_id not in reachable:
+                        stack.append(parent_id)
         
-        # Reverse to get root-to-HEAD order
-        chain.reverse()
-        return chain
+        # Kahn's algorithm for topological sort (parents before children)
+        # Build in-degree map (only counting edges within reachable set)
+        in_degree = {cid: 0 for cid in reachable}
+        for cid in reachable:
+            commit = self._original_graph.get_commit(cid)
+            if commit:
+                for parent_id in commit.parents:
+                    if parent_id in reachable:
+                        in_degree[cid] += 1
+        
+        # Start with root commits (in_degree == 0)
+        queue = [cid for cid, deg in in_degree.items() if deg == 0]
+        result = []
+        
+        while queue:
+            # Sort for deterministic ordering
+            queue.sort()
+            current = queue.pop(0)
+            result.append(current)
+            
+            # Reduce in_degree for children
+            for child_id in reachable:
+                child_commit = self._original_graph.get_commit(child_id)
+                if child_commit and current in child_commit.parents:
+                    in_degree[child_id] -= 1
+                    if in_degree[child_id] == 0:
+                        queue.append(child_id)
+        
+        return result
     
-    def _map_parents(self, original_commit: Commit, previous_new: Optional[Commit]) -> List[str]:
-        """Maps original parent references to new commit references."""
-        if previous_new is None:
-            return []
-        return [previous_new.id]
+    def _map_all_parents(self, original_commit: Commit) -> List[str]:
+        """
+        Maps ALL original parent references to their new commit references.
+        This preserves the full DAG structure including merge commits.
+        Parents that were dropped are skipped.
+        """
+        new_parents = []
+        for parent_id in original_commit.parents:
+            if parent_id in self._commit_mapping:
+                new_parents.append(self._commit_mapping[parent_id])
+        return new_parents
     
     def _peek_next_instruction(
         self,
