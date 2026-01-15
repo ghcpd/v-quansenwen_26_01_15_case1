@@ -189,6 +189,80 @@ Commits form a Directed Acyclic Graph where:
 
 A rewrite plan is a sequence of instructions applied to commits in topological order. The rewriter processes each commit according to its instruction and builds a new history.
 
+### How Rewrite Traversal Works
+
+The rewriter uses **topological sort** to process commits in the correct order:
+
+1. **Discovery Phase**: Starting from HEAD, the rewriter discovers all reachable commits using depth-first traversal, exploring all parent relationships (not just the first parent).
+
+2. **Topological Sort**: All discovered commits are sorted using Kahn's algorithm to ensure that parent commits are always processed before their children.
+
+3. **Commit Processing**: Each commit is processed according to its rewrite instruction (PICK, DROP, SQUASH, REWORD), creating new commits with properly mapped parent references.
+
+4. **Parent Mapping**: For merge commits with multiple parents, all parent references are mapped to their rewritten equivalents, preserving the merge topology in the new graph.
+
+This approach ensures that:
+- **All commits reachable from HEAD are processed** (not just first-parent chain)
+- **Merge commits maintain correct parent relationships** in the rewritten history
+- **Branch topology is preserved** when picking all commits
+- **No commits are silently dropped** unless explicitly instructed via DROP
+
+## How to Verify the Fix
+
+### Run All Tests
+
+```bash
+# Run all unit tests
+python -m unittest discover tests/ -v
+```
+
+All tests should pass, including the new DAG merge tests.
+
+### Verify Merge Scenario
+
+Run this snippet to verify that merge commits are correctly preserved:
+
+```python
+from src.commit import Commit, CommitGraph
+from src.rewriter import RewriteAction, RewriteInstruction, interactive_rewrite
+
+# Build a commit graph with a branch and merge
+graph = CommitGraph()
+
+c1 = Commit(id='c1', message='Initial commit', parents=[], content={'file.txt': 'v1'})
+c2 = Commit(id='c2', message='Add base feature', parents=['c1'], content={'file.txt': 'v2'})
+c3 = Commit(id='c3', message='Main branch work', parents=['c2'], content={'main.txt': 'main'})
+c4 = Commit(id='c4', message='Feature branch work', parents=['c2'], content={'feature.txt': 'feature'})
+c5 = Commit(id='c5', message='Merge feature into main', parents=['c3', 'c4'], content={'merged.txt': 'merged'})
+
+graph.add_commit(c1)
+graph.add_commit(c2)
+graph.add_commit(c3)
+graph.add_commit(c4)
+graph.add_commit(c5)
+graph.head = 'c5'
+
+# Pick all commits
+instructions = [
+    RewriteInstruction(RewriteAction.PICK, 'c1'),
+    RewriteInstruction(RewriteAction.PICK, 'c2'),
+    RewriteInstruction(RewriteAction.PICK, 'c3'),
+    RewriteInstruction(RewriteAction.PICK, 'c4'),
+    RewriteInstruction(RewriteAction.PICK, 'c5'),
+]
+
+result = interactive_rewrite(graph, instructions)
+
+print(f'Success: {result.success}')  # Should be True
+print(f'Original commits: {graph.commit_count()}')  # 5
+print(f'New commits: {result.new_graph.commit_count()}')  # Should be 5 (not 4!)
+print(f'All commits preserved: {result.new_graph.commit_count() == graph.commit_count()}')  # Should be True
+
+# Verify merge commit has 2 parents
+merge_commit = [c for c in result.new_graph.get_all_commits() if 'Merge' in c.message][0]
+print(f'Merge commit has {len(merge_commit.parents)} parents')  # Should be 2
+```
+
 ## API Reference
 
 ### `Commit`

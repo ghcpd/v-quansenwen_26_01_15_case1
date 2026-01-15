@@ -217,35 +217,79 @@ class HistoryRewriter:
     
     def _get_linear_commit_order(self) -> List[str]:
         """
-        Returns commits in order for rewriting.
-        Traverses from root to HEAD following the linear parent chain.
+        Returns commits in topological order for rewriting.
+        Traverses ALL commits reachable from HEAD, not just first-parent chain.
+        Uses topological sort to ensure parents are processed before children.
         """
-        # Start from HEAD and follow first parent to build the chain
         head = self._original_graph.head
         if not head:
             return []
         
-        chain = []
-        current = head
+        # First, find all reachable commits from HEAD using BFS/DFS
+        reachable = set()
+        stack = [head]
         
-        while current:
-            chain.append(current)
+        while stack:
+            current = stack.pop()
+            if current in reachable:
+                continue
+            reachable.add(current)
+            
             commit = self._original_graph.get_commit(current)
-            if commit and commit.parents:
-                # Follow only the first parent
-                current = commit.parents[0]
-            else:
-                current = None
+            if commit:
+                for parent_id in commit.parents:
+                    if parent_id not in reachable:
+                        stack.append(parent_id)
         
-        # Reverse to get root-to-HEAD order
-        chain.reverse()
-        return chain
+        # Perform topological sort on reachable commits (Kahn's algorithm)
+        # Count incoming edges for each commit
+        in_degree = {cid: 0 for cid in reachable}
+        for commit_id in reachable:
+            commit = self._original_graph.get_commit(commit_id)
+            if commit:
+                for parent_id in commit.parents:
+                    if parent_id in reachable:
+                        in_degree[commit_id] += 1
+        
+        # Start with commits that have no parents (in-degree 0)
+        queue = [cid for cid in reachable if in_degree[cid] == 0]
+        result = []
+        
+        while queue:
+            # Sort for deterministic ordering
+            queue.sort()
+            current = queue.pop(0)
+            result.append(current)
+            
+            # Reduce in-degree for children
+            children = self._original_graph.get_children(current)
+            for child_id in children:
+                if child_id in reachable:
+                    in_degree[child_id] -= 1
+                    if in_degree[child_id] == 0:
+                        queue.append(child_id)
+        
+        return result
     
     def _map_parents(self, original_commit: Commit, previous_new: Optional[Commit]) -> List[str]:
-        """Maps original parent references to new commit references."""
-        if previous_new is None:
-            return []
-        return [previous_new.id]
+        """
+        Maps original parent references to new commit references.
+        Handles merge commits by mapping all parents that have been processed.
+        """
+        new_parents = []
+        
+        for parent_id in original_commit.parents:
+            # Check if we have a mapping for this parent
+            if parent_id in self._commit_mapping:
+                new_parent_id = self._commit_mapping[parent_id]
+                new_parents.append(new_parent_id)
+        
+        # If no parents were mapped but we have a previous commit, use it
+        # This handles the case where the original parent was dropped
+        if not new_parents and previous_new is not None:
+            new_parents = [previous_new.id]
+        
+        return new_parents
     
     def _peek_next_instruction(
         self,
