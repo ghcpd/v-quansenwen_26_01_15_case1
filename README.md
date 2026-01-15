@@ -1,282 +1,105 @@
-# Mini VCS - Simplified Version Control System
+# DriftFlow
 
-A minimal version control system implementation for educational purposes, demonstrating commit history management and interactive rewriting.
+DriftFlow is a lightweight workflow/task execution service used by internal teams to orchestrate small data-processing jobs. It loads a **JSON** config file, evaluates feature flags, and runs a sequence of steps with optional retries.
 
-## Overview
+## Quick start ✅
 
-Mini VCS provides a simplified model of version control with support for:
+1) Create `config.json` (JSON, not YAML):
 
-- Creating and managing commits
-- Building commit histories
-- Interactive history rewriting (pick, squash, drop, reword)
-- Branch management and merging
-
-## Project Structure
-
-```
-.
-├── src/
-│   ├── __init__.py          # Package exports
-│   ├── commit.py             # Commit and DAG representation
-│   ├── repository.py         # Repository utilities
-│   └── rewriter.py           # Interactive rewrite logic
-├── tests/
-│   ├── __init__.py
-│   └── test_rewrite.py       # Unit tests
-└── README.md
+```json
+{
+  "name": "demo",
+  "max_attempts": 2,
+  "steps": [
+    {"name": "fetch", "action": "echo", "input": "hello", "priority": 10},
+    {"name": "transform", "action": "upper", "input": "world", "priority": 5}
+  ],
+  "flags": {"audit": true},
+  "storage": {"path": "./driftflow.audit.json"},
+  "timeout_seconds": 10
+}
 ```
 
-## Installation
+> ℹ️ **Ordering:** Steps are executed by **descending `priority`** (ties break by `name` ascending). Assign priorities to preserve your intended order.
 
-No external dependencies required. Simply clone the repository and run:
+2) Run the workflow:
 
 ```bash
-python -m unittest discover tests/ -v
+python -m src.cli --config ./config.json
 ```
 
-Or run the specific test module directly:
+Expected output (format is `OK <name>: <output>`):
+
+```
+OK fetch: hello
+OK transform: WORLD
+```
+
+Use `--print-json` to see the full result structure:
 
 ```bash
-python -m unittest tests.test_rewrite
+python -m src.cli --config ./config.json --print-json
 ```
 
-## Usage
+## Current behavior 🔧
 
-### Creating a Repository
+- **Config format:** JSON only. Loader is `src.config.load_config`.
+- **Step ordering:** Steps sorted by `priority` (higher first), then `name` ascending. Input order is **not** preserved when priorities are equal.
+- **Attempts / retries:** `max_attempts` (default **1**) applies **only to non-optional steps**. Optional steps always attempt **once**.
+- **Failure handling:** Workflow **stops on the first non-optional failure**. Optional failures do **not** stop execution but still appear in results as `ok: False`.
+- **Flags:** Known flags are `audit`, `metrics`, `parallel`. Flags default to **disabled** unless explicitly set `true` in `flags`.
+  - Environment `DRIFTFLOW_FLAGS` is treated as a **comma-separated list of flags to disable** (e.g., `DRIFTFLOW_FLAGS=audit,metrics`).
+  - Unknown flags are ignored by the engine (return `False`).
+- **Audit storage:** Only JSON-lines append storage is implemented (`src.storage.JsonFileStorage`). `storage.path` controls the output path (default `./driftflow.audit.json`). `storage.type` is currently **ignored**.
+- **Timeouts:** `timeout_seconds` is loaded (default **10**) and can be overridden by `WORKFLOW_TIMEOUT_SECONDS`, but **timeouts are not enforced** by the engine yet.
+- **Actions supported:** `echo`, `upper`, `lower`, `reverse`. Unknown actions raise `ValueError` and cause the step to fail after the allowed attempts.
+- **CLI output:** Human-readable lines: `OK <name>: <output>` or `FAIL <name>: <error>`. `--print-json` returns a structured JSON summary.
+
+## Configuration
+
+See [CONFIG.md](CONFIG.md) for all options and defaults.
+
+## Programmatic usage
 
 ```python
-from src import Repository
+from src.api import run_workflow
 
-repo = Repository("my-project")
-
-# Create commits
-repo.create_commit("c1", "Initial commit", parents=[])
-repo.create_commit("c2", "Add feature")
-repo.create_commit("c3", "Fix issue")
-
-# View history
-for commit in repo.get_history():
-    print(f"{commit.id}: {commit.message}")
+result = run_workflow("./config.json")
+print(result["status"])  # "ok" or "failed" depending on all step results
+for step in result["results"]:
+    print(step)
 ```
 
-### Building a Quick Linear History
+## Troubleshooting / Common gotchas ⚠️
 
-```python
-from src import build_linear_history
+- **YAML vs JSON:** Only **JSON** configs are supported. Passing YAML will fail to parse.
+- **Ordering surprises:** Without priorities, steps are sorted alphabetically by `name`. Set `priority` to enforce order.
+- **`retries` vs `max_attempts`:** Use `max_attempts`. A `retries` field is **ignored** by the current loader.
+- **Optional steps still affect status:** Optional failures do not stop execution but still mark the overall status `failed`.
+- **Flags default off:** If you expected audit logs by default, set `flags.audit: true` explicitly. `DRIFTFLOW_FLAGS` disables flags, it does not enable them.
+- **Timeout not enforced:** `timeout_seconds` is loaded but not used to cancel long-running steps yet.
+- **Storage type ignored:** Only `storage.path` matters today; `storage.type` is not consulted.
+- **Test discovery when not in repo root:** `python -m unittest` auto-discovers via `sitecustomize` only when run from the project root. Else, run `python -m unittest discover -s tests`.
 
-repo = build_linear_history([
-    "Initial commit",
-    "Add user authentication",
-    "Implement dashboard",
-    "Fix login bug"
-])
-```
-
-### Interactive Rewriting
-
-The rewriter allows you to modify commit history through a series of actions:
-
-```python
-from src import (
-    CommitGraph,
-    Commit,
-    RewriteAction,
-    RewriteInstruction,
-    interactive_rewrite
-)
-
-# Build a commit graph
-graph = CommitGraph()
-graph.add_commit(Commit(id="c1", message="Initial", parents=[]))
-graph.add_commit(Commit(id="c2", message="WIP", parents=["c1"]))
-graph.add_commit(Commit(id="c3", message="Feature complete", parents=["c2"]))
-graph.head = "c3"
-
-# Define rewrite instructions
-instructions = [
-    RewriteInstruction(RewriteAction.PICK, "c1"),
-    RewriteInstruction(RewriteAction.DROP, "c2"),  # Remove WIP commit
-    RewriteInstruction(RewriteAction.PICK, "c3"),
-]
-
-# Execute the rewrite
-result = interactive_rewrite(graph, instructions)
-
-if result.success:
-    print(f"Rewrite successful! Processed {result.commits_processed} commits")
-```
-
-### Rewrite Actions
-
-| Action | Description |
-|--------|-------------|
-| `PICK` | Keep the commit unchanged |
-| `DROP` | Remove the commit from history |
-| `SQUASH` | Combine with the previous commit |
-| `REWORD` | Change the commit message |
-
-## Rewrite Traversal (DAG-aware)
-
-- The rewriter walks **all commits reachable from `HEAD`** by following parent edges (not just the first-parent chain).
-- Commits are processed in a **deterministic topological order** (parents always precede children). This preserves merge topology and ensures parents are rewritten before their children.
-- **Merge commits** keep **all** rewritten parent references when those parents are retained by the plan. Dropped parents are simply omitted from the merge's parent list.
-- If no instructions are supplied, all reachable commits are implicitly **PICK**ed.
-- The rewrite **fails** (state → `ABORTED`) if any reachable commit is left unprocessed, preventing silent drops.
-
-### Using the State Machine
-
-The rewriter operates as a state machine with the following states:
-
-- `INITIALIZED` - Ready to accept a plan
-- `PLANNING` - Validating the rewrite plan
-- `EXECUTING` - Processing commits
-- `COMMITTING` - Creating new commits
-- `COMPLETED` - Rewrite finished successfully
-- `ABORTED` - Rewrite was cancelled or failed
-
-```python
-from src import HistoryRewriter, RewriteInstruction, RewriteAction
-
-rewriter = HistoryRewriter(graph)
-
-# Plan the rewrite
-if rewriter.plan(instructions):
-    # Execute
-    result = rewriter.execute()
-    
-    if result.success:
-        new_graph = result.new_graph
-else:
-    print("Planning failed")
-```
-
-### Branching and Merging
-
-```python
-from src import Repository
-
-repo = Repository()
-
-# Create initial history on main
-repo.create_commit("c1", "Initial", parents=[])
-repo.create_commit("c2", "Main work")
-
-# Create and switch to a feature branch
-repo.switch_branch("feature", create=True)
-repo.create_commit("c3", "Feature work")
-
-# Switch back to main
-repo.switch_branch("main")
-repo.create_commit("c4", "More main work")
-
-# Merge the feature branch
-merge_commit = repo.merge_branch("feature")
-print(f"Created merge: {merge_commit.id}")
-```
-
-## Concepts
-
-### Commits
-
-A commit represents a snapshot of the project at a point in time:
-
-- **id**: Unique identifier
-- **message**: Description of changes
-- **parents**: References to parent commits (supports multiple for merges)
-- **content**: File contents as key-value pairs
-
-### Commit Graph (DAG)
-
-Commits form a Directed Acyclic Graph where:
-
-- Each commit points to its parent(s)
-- The graph has one or more root commits (no parents)
-- HEAD points to the current commit
-
-### Rewrite Plans
-
-A rewrite plan is a sequence of instructions applied to commits in topological order. The rewriter processes each commit according to its instruction and builds a new history.
-
-## API Reference
-
-### `Commit`
-
-```python
-Commit(id: str, message: str, parents: List[str], content: Dict[str, str])
-```
-
-### `CommitGraph`
-
-- `add_commit(commit)` - Add a commit to the graph
-- `get_commit(id)` - Retrieve a commit by ID
-- `get_parents(id)` - Get parent commit IDs
-- `linearize_from_head()` - Get linear history from HEAD
-
-### `Repository`
-
-- `create_commit(id, message, parents, content)` - Create a new commit
-- `get_history()` - Get commit history from HEAD
-- `switch_branch(name, create)` - Switch or create branches
-- `merge_branch(source)` - Merge a branch into current
-
-### `interactive_rewrite(graph, instructions)`
-
-Convenience function that creates a rewriter, plans, and executes in one call.
-
-Returns `RewriteResult` with:
-- `success: bool`
-- `new_graph: CommitGraph`
-- `message: str`
-- `commits_processed: int`
-
-## Running Tests
+## Running
 
 ```bash
-# Run all tests (verbose)
-python -m unittest discover tests/ -v
-
-# Run specific test module
-python -m unittest tests.test_rewrite
+python -m src.cli --config ./config.json
 ```
 
-## How to Verify (Merge DAG)
+## Testing
 
-Quick sanity check that merge commits are preserved during rewrite:
-
-```python
-from src.commit import Commit, CommitGraph
-from src.rewriter import RewriteAction, RewriteInstruction, interactive_rewrite
-
-# Build a merge DAG
-# c1 -> c2 -> c3
-#       \--> c4
-# c5 merges c3 + c4
-
-graph = CommitGraph()
-c1 = Commit(id='c1', message='Initial', parents=[], content={'file.txt': 'v1'})
-c2 = Commit(id='c2', message='Base', parents=['c1'], content={'file.txt': 'v2'})
-c3 = Commit(id='c3', message='Main', parents=['c2'], content={'main.txt': 'main'})
-c4 = Commit(id='c4', message='Feature', parents=['c2'], content={'feature.txt': 'feature'})
-c5 = Commit(id='c5', message='Merge feature into main', parents=['c3', 'c4'], content={'merged.txt': 'merged'})
-for c in (c1, c2, c3, c4, c5):
-    graph.add_commit(c)
-graph.head = 'c5'
-
-instructions = [
-    RewriteInstruction(RewriteAction.PICK, 'c1'),
-    RewriteInstruction(RewriteAction.PICK, 'c2'),
-    RewriteInstruction(RewriteAction.PICK, 'c3'),
-    RewriteInstruction(RewriteAction.PICK, 'c4'),
-    RewriteInstruction(RewriteAction.PICK, 'c5'),
-]
-
-result = interactive_rewrite(graph, instructions)
-assert result.success
-assert result.new_graph.commit_count() == 5
-merge = result.new_graph.get_commit('new-c5')
-assert merge and set(merge.parents) == {'new-c3', 'new-c4'}
+```bash
+python -m unittest
 ```
 
-## License
+> 🔧 A small `sitecustomize.py` is included so `python -m unittest` (with no args) auto-runs `discover -s tests` when executed from the repo root.
 
-MIT License - Free for educational and demonstration purposes.
+## Project layout
+
+- `config.json`: working example config for the CLI
+- `src/`: implementation
+- `tests/`: unittest-based coverage for flags and workflow
+- `DESIGN.md`: high-level architecture notes (updated to current behavior)
+- `sitecustomize.py`: makes `python -m unittest` run discovery by default
+

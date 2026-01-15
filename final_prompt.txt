@@ -1,78 +1,46 @@
-You are a software engineer working in a small Python project that simulates a simplified version-control history rewrite.
+You are given a small Python repository where the documentation has drifted from the real implementation over time. Your job is to “fix the outdated documentation” so that a new contributor can follow the docs and get the same behavior the code actually provides today.
 
-**Workspace target:** the mini project under root.
+Do not assume the docs are correct; treat the code as the source of truth unless you find an actual bug that prevents the project from running.
 
-## Goal
+**Scope**
+- Update project documentation to accurately describe current behavior.
+- Update or replace outdated tests so the test suite matches current behavior and can be run with minimal setup.
+- Keep runtime behavior changes to a minimum; only change code if you must to make the project executable or to fix an obvious defect (if you do, explain why).
 
-Fix the interactive history rewrite so it correctly rewrites **non-linear commit graphs (DAGs)**, including **merge commits (multiple parents)**, without silently losing commits. The operation must still succeed and produce a complete rewritten history.
+**Hard constraints**
+- Do NOT add heavy dependencies. Prefer standard library solutions. If you keep any non-stdlib test runner, you must document it explicitly.
+- Do NOT “paper over” mismatches by removing documentation; update it to be correct and useful.
 
-## Context
+**What to do**
+1. Read the docs and code, then write a short “Mismatch Report” in your response:
+   - Bullet list of each documentation claim that doesn’t match current behavior.
+   - For each item, name the doc location (e.g., README.md, CONFIG.md, DESIGN.md) and the implementation location (e.g., src/config.py, src/workflow.py, src/flags.py, src/cli.py).
+2. Update documentation so it matches the actual implementation:
+   - Fix the quick start to use the real config format and real CLI invocation/output.
+   - Ensure configuration keys, defaults, environment variables, feature-flag semantics, ordering rules, failure/stop behavior, and audit storage backend are all documented accurately.
+   - Add a short “Troubleshooting / Common gotchas” section for the most likely confusion points.
+3. Make running + verifying the repo straightforward:
+   - Provide (or update) an example config file in the repo root (e.g., `config.json`) that actually works with the current loader.
+   - Ensure the documented run command works on a clean machine with Python installed.
+4. Fix tests to be aligned and runnable with minimal friction:
+   - If tests currently assume old behavior, update them to assert current behavior.
+   - Prefer `unittest` (stdlib) so `python -m unittest` works without installing anything.
+   - If you choose not to use `unittest`, document the exact install + run steps in README.md.
 
-The project models commits as a DAG:
+**Deliverables**
+- Edited files in-place (docs + tests, and only necessary code changes).
+- In your final response, include:
+  - “Mismatch Report” (bullets)
+  - “What I changed” (bullets)
+  - “How to run” commands (copy/paste)
+  - “How to test” commands (copy/paste)
 
-- Each commit has an id, message, and one or more parents.
-- A rewrite plan is a list of actions (pick, squash, drop, reword) applied to commits.
-- The rewriter creates a new commit graph from an existing one.
+**Validation (you must make these commands succeed)**
+- Run the CLI with your example config:
+  - `python -m src.cli --config ./config.json`
+- Run the tests:
+  - `python -m unittest`
 
-Relevant files:
-
-- Data model: root/src/commit.py
-- Rewrite logic: root/src/rewriter.py
-- Repo helpers: root/src/repository.py
-- Tests: root/tests/test_rewrite.py
-
-## Reproduction (current incorrect behavior)
-
-Follow the steps in KNOWN_ISSUE.md.
-
-## Requirements
-
-### Functional requirements
-1. The rewrite must process **all commits reachable from HEAD**, not only a first-parent chain.
-2. The rewritten graph must preserve **merge topology**:
-   - If an original commit has 2+ parents and it is kept, the rewritten commit must reference the rewritten versions of **all** its parents (as available per rewrite rules).
-3. The rewrite must not silently drop commits unless explicitly instructed via `DROP`.
-4. Existing linear-history behavior must remain correct (no regressions in current happy-path tests).
-
-### State-machine requirements
-- The state machine in the rewriter must remain coherent: it should not “skip” phases in a way that results in an apparently successful completion with incomplete work.
-- Keep the state model; you may adjust transitions/usage to reflect correct progress.
-
-### Tests
-- Keep existing tests passing.
-- Add new tests that cover a branching + merge DAG (like the reproduction).
-- The tests must validate that:
-  - Picking all commits in a DAG preserves commit count.
-  - A merge commit in the rewritten graph has the expected number of parents.
-- Do not add external dependencies; use unittest.
-
-### Documentation
-- Update the existing README to include:
-  - How rewrite traversal works at a high level after your change
-  - A short “how to verify” section with the exact commands to run tests and/or a small reproduction snippet demonstrating correct behavior
-
-## Constraints
-
-- Language: Python
-- No external dependencies
-- Prefer minimal changes that fix the behavior correctly
-- Do not change the public API of the main entrypoints (`interactive_rewrite`, `HistoryRewriter`, commit structures) unless absolutely necessary
-
-## Deliverables
-
-1. Code changes implementing the fix.
-2. Updated/added tests proving the fix (including merge DAG coverage).
-3. README update describing how to run and verify.
-4. A brief explanation in SOLUTION_REPORT.md:
-   - Why the bug happened
-   - What you changed
-
-## How to validate before you finish
-
-From root, run:
-
-```bash
-python -m unittest discover tests/ -v
-```
-
-All tests must pass. Also rerun the reproduction snippet above and confirm `new_count == original_count` for the merge scenario.
+**Notes**
+- Don’t try to restore the old promised behavior by rewriting the engine unless you find a true bug; the primary goal is accurate, current documentation.
+- If anything is genuinely ambiguous (multiple plausible intended behaviors), ask a clarifying question **once**, propose a default, and proceed with that default while clearly stating it.
