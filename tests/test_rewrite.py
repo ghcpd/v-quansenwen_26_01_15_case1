@@ -50,6 +50,30 @@ class TestCommitGraph(unittest.TestCase):
         
         linear = graph.linearize_from_head()
         self.assertEqual(linear, ["c3", "c2", "c1"])
+
+    def test_topological_order_from_head_with_merge(self):
+        """Topological order should include all reachable commits and respect parent-before-child ordering."""
+        graph = CommitGraph()
+        # Build a merge DAG: c1 -> c2 -> c3, c2 -> c4, merge c5 parents c3,c4
+        c1 = Commit(id='c1', message='Initial', parents=[])
+        c2 = Commit(id='c2', message='Base', parents=['c1'])
+        c3 = Commit(id='c3', message='Main', parents=['c2'])
+        c4 = Commit(id='c4', message='Feature', parents=['c2'])
+        c5 = Commit(id='c5', message='Merge', parents=['c3', 'c4'])
+        for c in (c1, c2, c3, c4, c5):
+            graph.add_commit(c)
+        graph.head = 'c5'
+
+        order = graph.topological_order_from_head()
+        self.assertEqual(len(order), 5)
+        # Parents must precede children
+        self.assertLess(order.index('c1'), order.index('c2'))
+        self.assertLess(order.index('c2'), order.index('c3'))
+        self.assertLess(order.index('c2'), order.index('c4'))
+        self.assertLess(order.index('c3'), order.index('c5'))
+        self.assertLess(order.index('c4'), order.index('c5'))
+        # All reachable commits are present
+        self.assertSetEqual(set(order), {'c1', 'c2', 'c3', 'c4', 'c5'})
     
     def test_get_parents(self):
         """Test retrieving parent commits."""
@@ -222,6 +246,64 @@ class TestHistoryRewriter(unittest.TestCase):
         # Check that content is preserved
         head_commit = result.new_graph.get_commit(result.new_graph.head)
         self.assertIn("file.txt", head_commit.content)
+
+
+class TestHistoryRewriterWithMerges(unittest.TestCase):
+    """Tests for rewriting non-linear histories with merges."""
+
+    def _build_merge_graph(self) -> CommitGraph:
+        graph = CommitGraph()
+        c1 = Commit(id='c1', message='Initial commit', parents=[], content={'file.txt': 'v1'})
+        c2 = Commit(id='c2', message='Add base feature', parents=['c1'], content={'file.txt': 'v2'})
+        c3 = Commit(id='c3', message='Main branch work', parents=['c2'], content={'main.txt': 'main'})
+        c4 = Commit(id='c4', message='Feature branch work', parents=['c2'], content={'feature.txt': 'feature'})
+        c5 = Commit(id='c5', message='Merge feature into main', parents=['c3', 'c4'], content={'merged.txt': 'merged'})
+        for c in (c1, c2, c3, c4, c5):
+            graph.add_commit(c)
+        graph.head = 'c5'
+        return graph
+
+    def test_pick_all_commits_preserves_merge_topology(self):
+        """Picking all commits in a merge DAG should not drop any commit and should preserve merge parents."""
+        graph = self._build_merge_graph()
+        instructions = [
+            RewriteInstruction(RewriteAction.PICK, 'c1'),
+            RewriteInstruction(RewriteAction.PICK, 'c2'),
+            RewriteInstruction(RewriteAction.PICK, 'c3'),
+            RewriteInstruction(RewriteAction.PICK, 'c4'),
+            RewriteInstruction(RewriteAction.PICK, 'c5'),
+        ]
+
+        result = interactive_rewrite(graph, instructions)
+
+        self.assertTrue(result.success)
+        self.assertIsNotNone(result.new_graph)
+        self.assertEqual(result.commits_processed, 5)
+        self.assertEqual(result.new_graph.commit_count(), 5)
+
+        # Ensure the feature branch commit was not dropped
+        self.assertIsNotNone(result.new_graph.get_commit('new-c4'))
+
+        # Verify merge commit has both parents mapped
+        merge_commit = result.new_graph.get_commit('new-c5')
+        self.assertIsNotNone(merge_commit)
+        self.assertEqual(len(merge_commit.parents), 2)
+        self.assertSetEqual(set(merge_commit.parents), {'new-c3', 'new-c4'})
+
+    def test_empty_instructions_defaults_to_pick_all_in_dag(self):
+        """With no instructions, all reachable commits in a merge DAG should be processed and retained by default."""
+        graph = self._build_merge_graph()
+        result = interactive_rewrite(graph, [])
+
+        self.assertTrue(result.success)
+        self.assertIsNotNone(result.new_graph)
+        self.assertEqual(result.commits_processed, 5)
+        self.assertEqual(result.new_graph.commit_count(), 5)
+
+        merge_commit = result.new_graph.get_commit('new-c5')
+        self.assertIsNotNone(merge_commit)
+        self.assertEqual(len(merge_commit.parents), 2)
+        self.assertSetEqual(set(merge_commit.parents), {'new-c3', 'new-c4'})
 
 
 class TestRewriterStateMachine(unittest.TestCase):
