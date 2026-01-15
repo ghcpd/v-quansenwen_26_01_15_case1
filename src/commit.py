@@ -3,7 +3,7 @@ Commit and DAG representation for the mini version control system.
 """
 
 from dataclasses import dataclass, field
-from typing import List, Optional, Dict
+from typing import List, Optional, Dict, Set
 
 
 @dataclass
@@ -79,6 +79,71 @@ class CommitGraph:
     def get_all_commits(self) -> List[Commit]:
         """Returns all commits in the graph."""
         return list(self._commits.values())
+
+    def get_reachable_from_head(self) -> Set[str]:
+        """
+        Returns the set of commit ids reachable from HEAD by traversing parents.
+        Includes HEAD itself. If HEAD is None, returns an empty set.
+        """
+        if not self._head:
+            return set()
+
+        reachable: Set[str] = set()
+        stack = [self._head]
+
+        while stack:
+            current = stack.pop()
+            if current in reachable:
+                continue
+            reachable.add(current)
+            commit = self._commits.get(current)
+            if commit:
+                for parent_id in commit.parents:
+                    if parent_id not in reachable:
+                        stack.append(parent_id)
+        return reachable
+
+    def topological_order_from_head(self) -> List[str]:
+        """
+        Returns a deterministic topological order of commits reachable from HEAD.
+        Parents always appear before their children. Order is stable/sorted among
+        eligible nodes to keep results reproducible.
+        """
+        reachable = self.get_reachable_from_head()
+        if not reachable:
+            return []
+
+        # Compute indegree within the reachable subgraph
+        indegree: Dict[str, int] = {cid: 0 for cid in reachable}
+        for cid in reachable:
+            commit = self._commits.get(cid)
+            if not commit:
+                continue
+            for parent_id in commit.parents:
+                if parent_id in reachable:
+                    indegree[cid] += 1
+
+        # Use a sorted list as a priority queue for deterministic order
+        ready = sorted([cid for cid, deg in indegree.items() if deg == 0])
+        order: List[str] = []
+
+        while ready:
+            current = ready.pop(0)
+            order.append(current)
+            for child_id in sorted(self.get_children(current)):
+                if child_id not in indegree:
+                    continue
+                indegree[child_id] -= 1
+                if indegree[child_id] == 0:
+                    ready.append(child_id)
+                    ready.sort()
+
+        # If we couldn't consume all reachable nodes, the graph might be malformed.
+        if len(order) != len(reachable):
+            # Fallback: return reachable in arbitrary but stable sorted order to avoid silent drops.
+            return sorted(reachable)
+
+        return order
     
     def get_ancestors(self, commit_id: str) -> List[str]:
         """
