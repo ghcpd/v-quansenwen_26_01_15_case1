@@ -31,7 +31,7 @@ Mini VCS provides a simplified model of version control with support for:
 No external dependencies required. Simply clone the repository and run:
 
 ```bash
-python -m pytest tests/
+python -m unittest discover tests/ -v
 ```
 
 Or run tests directly:
@@ -39,6 +39,10 @@ Or run tests directly:
 ```bash
 python tests/test_rewrite.py
 ```
+
+## Rewrite Traversal (How It Works Now)
+
+The interactive rewriter now walks **all commits reachable from HEAD** in topological order (parents before children). This preserves full DAG topology, including merge commits with multiple parents. When a commit is kept (pick/reword) its parents are remapped to the rewritten equivalents of **all** original parents. Dropped commits propagate their rewritten parent set forward so descendants stay connected instead of being silently lost.
 
 ## Usage
 
@@ -104,6 +108,27 @@ result = interactive_rewrite(graph, instructions)
 
 if result.success:
     print(f"Rewrite successful! Processed {result.commits_processed} commits")
+```
+
+To verify merge handling, create a small DAG with a merge commit and pick everything:
+
+```python
+graph = CommitGraph()
+graph.add_commit(Commit(id='c1', message='Initial', parents=[], content={'f': 'v1'}))
+graph.add_commit(Commit(id='c2', message='Base', parents=['c1'], content={'f': 'v2'}))
+graph.add_commit(Commit(id='c3', message='Main', parents=['c2'], content={'m': 'm'}))
+graph.add_commit(Commit(id='c4', message='Feature', parents=['c2'], content={'f': 'f'}))
+graph.add_commit(Commit(id='c5', message='Merge', parents=['c3', 'c4'], content={'merge': 'done'}))
+graph.head = 'c5'
+
+instructions = [
+    RewriteInstruction(RewriteAction.PICK, cid)
+    for cid in ['c1', 'c2', 'c3', 'c4', 'c5']
+]
+
+result = interactive_rewrite(graph, instructions)
+print(result.success, result.new_graph.commit_count())  # True, 5
+print(result.new_graph.get_commit('new-c5').parents)   # ['new-c3', 'new-c4']
 ```
 
 ### Rewrite Actions

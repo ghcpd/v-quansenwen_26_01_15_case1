@@ -224,6 +224,44 @@ class TestHistoryRewriter(unittest.TestCase):
         self.assertIn("file.txt", head_commit.content)
 
 
+class TestHistoryRewriterDag(unittest.TestCase):
+    """Tests for rewriting non-linear DAG histories."""
+
+    def setUp(self):
+        self.graph = CommitGraph()
+
+        c1 = Commit(id='c1', message='Initial commit', parents=[], content={'file.txt': 'v1'})
+        c2 = Commit(id='c2', message='Add base feature', parents=['c1'], content={'file.txt': 'v2'})
+        c3 = Commit(id='c3', message='Main branch work', parents=['c2'], content={'main.txt': 'main'})
+        c4 = Commit(id='c4', message='Feature branch work', parents=['c2'], content={'feature.txt': 'feature'})
+        c5 = Commit(id='c5', message='Merge feature into main', parents=['c3', 'c4'], content={'merged.txt': 'merged'})
+
+        for commit in (c1, c2, c3, c4, c5):
+            self.graph.add_commit(commit)
+
+        self.graph.head = 'c5'
+
+    def test_pick_all_preserves_merge_and_count(self):
+        instructions = [
+            RewriteInstruction(RewriteAction.PICK, 'c1'),
+            RewriteInstruction(RewriteAction.PICK, 'c2'),
+            RewriteInstruction(RewriteAction.PICK, 'c3'),
+            RewriteInstruction(RewriteAction.PICK, 'c4'),
+            RewriteInstruction(RewriteAction.PICK, 'c5'),
+        ]
+
+        result = interactive_rewrite(self.graph, instructions)
+
+        self.assertTrue(result.success)
+        self.assertIsNotNone(result.new_graph)
+        self.assertEqual(result.new_graph.commit_count(), self.graph.commit_count())
+
+        merge_commit = result.new_graph.get_commit('new-c5')
+        self.assertIsNotNone(merge_commit)
+        self.assertEqual(len(merge_commit.parents), 2)
+        self.assertCountEqual(merge_commit.parents, ['new-c3', 'new-c4'])
+
+
 class TestRewriterStateMachine(unittest.TestCase):
     """Tests for the rewriter state machine transitions."""
     
