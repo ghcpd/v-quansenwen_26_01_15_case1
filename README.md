@@ -189,6 +189,83 @@ Commits form a Directed Acyclic Graph where:
 
 A rewrite plan is a sequence of instructions applied to commits in topological order. The rewriter processes each commit according to its instruction and builds a new history.
 
+### How Rewrite Traversal Works
+
+The interactive rewriter uses a **topological traversal** to process all commits reachable from HEAD:
+
+1. **Collect all reachable commits**: Starting from HEAD, the rewriter traverses all parent pointers (not just the first parent) to find every commit in the graph.
+
+2. **Topological sort**: Commits are sorted so that parents are always processed before children. This is done using Kahn's algorithm.
+
+3. **Process each commit**: Each commit is processed according to its instruction (PICK, DROP, SQUASH, REWORD).
+
+4. **Map all parents**: When creating a new commit, ALL of its original parents are mapped to their rewritten counterparts. This preserves merge topology—if a commit had 2 parents (a merge commit), the rewritten commit will also have 2 parents.
+
+This approach correctly handles:
+- Linear histories (simple parent chains)
+- Branching histories (multiple children from one commit)
+- Merge commits (multiple parents pointing to one commit)
+- Octopus merges (more than 2 parents)
+
+## How to Verify
+
+### Run All Tests
+
+```bash
+python -m unittest discover tests/ -v
+```
+
+### Verify Non-Linear DAG Rewriting
+
+Run the following snippet to confirm that merge DAGs are correctly rewritten:
+
+```python
+from src.commit import Commit, CommitGraph
+from src.rewriter import RewriteAction, RewriteInstruction, interactive_rewrite
+
+# Build a commit graph with a branch and merge
+graph = CommitGraph()
+
+c1 = Commit(id='c1', message='Initial commit', parents=[], content={'file.txt': 'v1'})
+c2 = Commit(id='c2', message='Add base feature', parents=['c1'], content={'file.txt': 'v2'})
+c3 = Commit(id='c3', message='Main branch work', parents=['c2'], content={'main.txt': 'main'})
+c4 = Commit(id='c4', message='Feature branch work', parents=['c2'], content={'feature.txt': 'feature'})
+c5 = Commit(id='c5', message='Merge feature into main', parents=['c3', 'c4'], content={'merged.txt': 'merged'})
+
+graph.add_commit(c1)
+graph.add_commit(c2)
+graph.add_commit(c3)
+graph.add_commit(c4)
+graph.add_commit(c5)
+graph.head = 'c5'
+
+instructions = [
+    RewriteInstruction(RewriteAction.PICK, 'c1'),
+    RewriteInstruction(RewriteAction.PICK, 'c2'),
+    RewriteInstruction(RewriteAction.PICK, 'c3'),
+    RewriteInstruction(RewriteAction.PICK, 'c4'),
+    RewriteInstruction(RewriteAction.PICK, 'c5'),
+]
+
+result = interactive_rewrite(graph, instructions)
+
+print(f'Success: {result.success}')  # True
+print(f'Original commits: {graph.commit_count()}')  # 5
+print(f'New commits: {result.new_graph.commit_count()}')  # 5 (all preserved!)
+
+# Verify merge commit has both parents
+merge = result.new_graph.get_commit('new-c5')
+print(f'Merge parents: {merge.parents}')  # ['new-c3', 'new-c4']
+```
+
+Expected output:
+```
+Success: True
+Original commits: 5
+New commits: 5
+Merge parents: ['new-c3', 'new-c4']
+```
+
 ## API Reference
 
 ### `Commit`
