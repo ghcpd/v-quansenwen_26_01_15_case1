@@ -31,13 +31,13 @@ Mini VCS provides a simplified model of version control with support for:
 No external dependencies required. Simply clone the repository and run:
 
 ```bash
-python -m pytest tests/
+python -m unittest discover tests/ -v
 ```
 
-Or run tests directly:
+Or run the specific test module directly:
 
 ```bash
-python tests/test_rewrite.py
+python -m unittest tests.test_rewrite
 ```
 
 ## Usage
@@ -114,6 +114,14 @@ if result.success:
 | `DROP` | Remove the commit from history |
 | `SQUASH` | Combine with the previous commit |
 | `REWORD` | Change the commit message |
+
+## Rewrite Traversal (DAG-aware)
+
+- The rewriter walks **all commits reachable from `HEAD`** by following parent edges (not just the first-parent chain).
+- Commits are processed in a **deterministic topological order** (parents always precede children). This preserves merge topology and ensures parents are rewritten before their children.
+- **Merge commits** keep **all** rewritten parent references when those parents are retained by the plan. Dropped parents are simply omitted from the merge's parent list.
+- If no instructions are supplied, all reachable commits are implicitly **PICK**ed.
+- The rewrite **fails** (state → `ABORTED`) if any reachable commit is left unprocessed, preventing silent drops.
 
 ### Using the State Machine
 
@@ -224,14 +232,49 @@ Returns `RewriteResult` with:
 ## Running Tests
 
 ```bash
-# Run all tests
-python -m unittest discover tests/
-
-# Run with verbose output
+# Run all tests (verbose)
 python -m unittest discover tests/ -v
 
-# Run specific test file
-python tests/test_rewrite.py
+# Run specific test module
+python -m unittest tests.test_rewrite
+```
+
+## How to Verify (Merge DAG)
+
+Quick sanity check that merge commits are preserved during rewrite:
+
+```python
+from src.commit import Commit, CommitGraph
+from src.rewriter import RewriteAction, RewriteInstruction, interactive_rewrite
+
+# Build a merge DAG
+# c1 -> c2 -> c3
+#       \--> c4
+# c5 merges c3 + c4
+
+graph = CommitGraph()
+c1 = Commit(id='c1', message='Initial', parents=[], content={'file.txt': 'v1'})
+c2 = Commit(id='c2', message='Base', parents=['c1'], content={'file.txt': 'v2'})
+c3 = Commit(id='c3', message='Main', parents=['c2'], content={'main.txt': 'main'})
+c4 = Commit(id='c4', message='Feature', parents=['c2'], content={'feature.txt': 'feature'})
+c5 = Commit(id='c5', message='Merge feature into main', parents=['c3', 'c4'], content={'merged.txt': 'merged'})
+for c in (c1, c2, c3, c4, c5):
+    graph.add_commit(c)
+graph.head = 'c5'
+
+instructions = [
+    RewriteInstruction(RewriteAction.PICK, 'c1'),
+    RewriteInstruction(RewriteAction.PICK, 'c2'),
+    RewriteInstruction(RewriteAction.PICK, 'c3'),
+    RewriteInstruction(RewriteAction.PICK, 'c4'),
+    RewriteInstruction(RewriteAction.PICK, 'c5'),
+]
+
+result = interactive_rewrite(graph, instructions)
+assert result.success
+assert result.new_graph.commit_count() == 5
+merge = result.new_graph.get_commit('new-c5')
+assert merge and set(merge.parents) == {'new-c3', 'new-c4'}
 ```
 
 ## License
