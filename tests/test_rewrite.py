@@ -268,5 +268,227 @@ class TestRewriterStateMachine(unittest.TestCase):
         self.assertEqual(result.message, "Invalid state for execution")
 
 
+class TestNonLinearDAGRewrite(unittest.TestCase):
+    """Tests for rewriting non-linear commit graphs with branches and merges."""
+    
+    def test_merge_commit_preservation(self):
+        """Test that merge commits are preserved with correct parent count."""
+        # Build a graph with a branch and merge:
+        #     c1 (root)
+        #     |
+        #     c2 (main branch)
+        #    / \
+        #   c3   c4 (feature branch)
+        #    \   /
+        #     c5 (merge commit with TWO parents: c3 and c4)
+        
+        graph = CommitGraph()
+        
+        c1 = Commit(id='c1', message='Initial commit', parents=[], content={'file.txt': 'v1'})
+        c2 = Commit(id='c2', message='Add base feature', parents=['c1'], content={'file.txt': 'v2'})
+        c3 = Commit(id='c3', message='Main branch work', parents=['c2'], content={'main.txt': 'main'})
+        c4 = Commit(id='c4', message='Feature branch work', parents=['c2'], content={'feature.txt': 'feature'})
+        c5 = Commit(id='c5', message='Merge feature into main', parents=['c3', 'c4'], content={'merged.txt': 'merged'})
+        
+        graph.add_commit(c1)
+        graph.add_commit(c2)
+        graph.add_commit(c3)
+        graph.add_commit(c4)
+        graph.add_commit(c5)
+        graph.head = 'c5'
+        
+        # Pick all commits
+        instructions = [
+            RewriteInstruction(RewriteAction.PICK, 'c1'),
+            RewriteInstruction(RewriteAction.PICK, 'c2'),
+            RewriteInstruction(RewriteAction.PICK, 'c3'),
+            RewriteInstruction(RewriteAction.PICK, 'c4'),
+            RewriteInstruction(RewriteAction.PICK, 'c5'),
+        ]
+        
+        result = interactive_rewrite(graph, instructions)
+        
+        # Verify success and all commits preserved
+        self.assertTrue(result.success)
+        self.assertEqual(result.commits_processed, 5)
+        self.assertEqual(result.new_graph.commit_count(), 5, 
+                         "All 5 commits should be preserved in the new graph")
+        
+        # Verify merge commit has 2 parents
+        new_c5_id = None
+        for commit in result.new_graph.get_all_commits():
+            if 'Merge feature into main' in commit.message:
+                new_c5_id = commit.id
+                break
+        
+        self.assertIsNotNone(new_c5_id, "Merge commit should exist in new graph")
+        new_c5 = result.new_graph.get_commit(new_c5_id)
+        self.assertEqual(len(new_c5.parents), 2, 
+                         "Merge commit should have 2 parents")
+    
+    def test_pick_all_commits_in_dag(self):
+        """Test picking all commits in a branching DAG preserves count."""
+        # Same graph as above
+        graph = CommitGraph()
+        
+        c1 = Commit(id='c1', message='Initial commit', parents=[], content={'file.txt': 'v1'})
+        c2 = Commit(id='c2', message='Add base feature', parents=['c1'], content={'file.txt': 'v2'})
+        c3 = Commit(id='c3', message='Main branch work', parents=['c2'], content={'main.txt': 'main'})
+        c4 = Commit(id='c4', message='Feature branch work', parents=['c2'], content={'feature.txt': 'feature'})
+        c5 = Commit(id='c5', message='Merge feature into main', parents=['c3', 'c4'], content={'merged.txt': 'merged'})
+        
+        graph.add_commit(c1)
+        graph.add_commit(c2)
+        graph.add_commit(c3)
+        graph.add_commit(c4)
+        graph.add_commit(c5)
+        graph.head = 'c5'
+        
+        original_count = graph.commit_count()
+        
+        # Pick all
+        instructions = [
+            RewriteInstruction(RewriteAction.PICK, 'c1'),
+            RewriteInstruction(RewriteAction.PICK, 'c2'),
+            RewriteInstruction(RewriteAction.PICK, 'c3'),
+            RewriteInstruction(RewriteAction.PICK, 'c4'),
+            RewriteInstruction(RewriteAction.PICK, 'c5'),
+        ]
+        
+        result = interactive_rewrite(graph, instructions)
+        
+        self.assertTrue(result.success)
+        self.assertEqual(result.new_graph.commit_count(), original_count,
+                         f"Expected {original_count} commits, got {result.new_graph.commit_count()}")
+    
+    def test_drop_branch_commit(self):
+        """Test dropping a commit from a branch."""
+        graph = CommitGraph()
+        
+        c1 = Commit(id='c1', message='Initial', parents=[], content={})
+        c2 = Commit(id='c2', message='Base', parents=['c1'], content={})
+        c3 = Commit(id='c3', message='Main', parents=['c2'], content={})
+        c4 = Commit(id='c4', message='Feature', parents=['c2'], content={})
+        c5 = Commit(id='c5', message='Merge', parents=['c3', 'c4'], content={})
+        
+        graph.add_commit(c1)
+        graph.add_commit(c2)
+        graph.add_commit(c3)
+        graph.add_commit(c4)
+        graph.add_commit(c5)
+        graph.head = 'c5'
+        
+        # Drop the feature branch commit (c4)
+        instructions = [
+            RewriteInstruction(RewriteAction.PICK, 'c1'),
+            RewriteInstruction(RewriteAction.PICK, 'c2'),
+            RewriteInstruction(RewriteAction.PICK, 'c3'),
+            RewriteInstruction(RewriteAction.DROP, 'c4'),
+            RewriteInstruction(RewriteAction.PICK, 'c5'),
+        ]
+        
+        result = interactive_rewrite(graph, instructions)
+        
+        self.assertTrue(result.success)
+        self.assertEqual(result.new_graph.commit_count(), 4,
+                         "Should have 4 commits after dropping c4")
+        
+        # The merge commit should now have only 1 parent (c3)
+        new_c5_id = None
+        for commit in result.new_graph.get_all_commits():
+            if 'Merge' in commit.message:
+                new_c5_id = commit.id
+                break
+        
+        if new_c5_id:
+            new_c5 = result.new_graph.get_commit(new_c5_id)
+            self.assertEqual(len(new_c5.parents), 1,
+                             "Merge commit should have 1 parent after dropping a branch")
+    
+    def test_complex_dag_with_multiple_merges(self):
+        """Test a more complex DAG with multiple branches and merges."""
+        graph = CommitGraph()
+        
+        # Create a more complex structure:
+        #     c1
+        #     |
+        #     c2
+        #    / \
+        #   c3  c4
+        #   |    |
+        #   c5  c6
+        #    \  /
+        #     c7
+        
+        c1 = Commit(id='c1', message='Root', parents=[], content={})
+        c2 = Commit(id='c2', message='Base', parents=['c1'], content={})
+        c3 = Commit(id='c3', message='Branch A start', parents=['c2'], content={})
+        c4 = Commit(id='c4', message='Branch B start', parents=['c2'], content={})
+        c5 = Commit(id='c5', message='Branch A work', parents=['c3'], content={})
+        c6 = Commit(id='c6', message='Branch B work', parents=['c4'], content={})
+        c7 = Commit(id='c7', message='Merge both branches', parents=['c5', 'c6'], content={})
+        
+        for commit in [c1, c2, c3, c4, c5, c6, c7]:
+            graph.add_commit(commit)
+        graph.head = 'c7'
+        
+        # Pick all
+        instructions = [
+            RewriteInstruction(RewriteAction.PICK, 'c1'),
+            RewriteInstruction(RewriteAction.PICK, 'c2'),
+            RewriteInstruction(RewriteAction.PICK, 'c3'),
+            RewriteInstruction(RewriteAction.PICK, 'c4'),
+            RewriteInstruction(RewriteAction.PICK, 'c5'),
+            RewriteInstruction(RewriteAction.PICK, 'c6'),
+            RewriteInstruction(RewriteAction.PICK, 'c7'),
+        ]
+        
+        result = interactive_rewrite(graph, instructions)
+        
+        self.assertTrue(result.success)
+        self.assertEqual(result.new_graph.commit_count(), 7,
+                         "All 7 commits should be preserved")
+        self.assertEqual(result.commits_processed, 7)
+    
+    def test_three_way_merge(self):
+        """Test an octopus merge with 3 parents."""
+        graph = CommitGraph()
+        
+        c1 = Commit(id='c1', message='Root', parents=[], content={})
+        c2 = Commit(id='c2', message='Branch A', parents=['c1'], content={})
+        c3 = Commit(id='c3', message='Branch B', parents=['c1'], content={})
+        c4 = Commit(id='c4', message='Branch C', parents=['c1'], content={})
+        c5 = Commit(id='c5', message='Octopus merge', parents=['c2', 'c3', 'c4'], content={})
+        
+        for commit in [c1, c2, c3, c4, c5]:
+            graph.add_commit(commit)
+        graph.head = 'c5'
+        
+        instructions = [
+            RewriteInstruction(RewriteAction.PICK, 'c1'),
+            RewriteInstruction(RewriteAction.PICK, 'c2'),
+            RewriteInstruction(RewriteAction.PICK, 'c3'),
+            RewriteInstruction(RewriteAction.PICK, 'c4'),
+            RewriteInstruction(RewriteAction.PICK, 'c5'),
+        ]
+        
+        result = interactive_rewrite(graph, instructions)
+        
+        self.assertTrue(result.success)
+        self.assertEqual(result.new_graph.commit_count(), 5)
+        
+        # Find the octopus merge and verify it has 3 parents
+        new_c5_id = None
+        for commit in result.new_graph.get_all_commits():
+            if 'Octopus merge' in commit.message:
+                new_c5_id = commit.id
+                break
+        
+        self.assertIsNotNone(new_c5_id)
+        new_c5 = result.new_graph.get_commit(new_c5_id)
+        self.assertEqual(len(new_c5.parents), 3,
+                         "Octopus merge should have 3 parents")
+
+
 if __name__ == "__main__":
     unittest.main()
